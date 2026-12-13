@@ -134,6 +134,24 @@ nav.tabs svg{width:24px;height:24px}
 .steps{display:flex;gap:6px;margin:10px 0 22px}
 .steps i{flex:1;height:3px;border-radius:2px;background:var(--line)}
 .steps i.on{background:#fff}
+/* écran de code */
+#pin{position:fixed;inset:0;background:#000;z-index:100;display:none;flex-direction:column;align-items:center;justify-content:center;padding:calc(var(--safe-t) + 20px) 24px calc(var(--safe-b) + 20px)}
+#pin.open{display:flex}
+#pin .pbrand{font-weight:800;letter-spacing:.2em;text-transform:uppercase;font-size:14px;color:var(--text2);margin-bottom:28px}
+#pin .ptitle{font-size:20px;font-weight:700;text-align:center}
+#pin .psub{font-size:14px;color:var(--text2);text-align:center;margin-top:6px;min-height:20px;max-width:300px}
+#pin .perr{color:#ff6b6b;font-size:14px;min-height:20px;margin-top:14px;text-align:center}
+#pin .dots{display:flex;gap:16px;margin-top:26px}
+#pin .dots i{width:14px;height:14px;border-radius:50%;border:1.5px solid #fff}
+#pin .dots i.on{background:#fff}
+#pin .dots.shake{animation:shake .35s}
+@keyframes shake{20%,60%{transform:translateX(-10px)}40%,80%{transform:translateX(10px)}}
+#pin .pad{display:grid;grid-template-columns:repeat(3,76px);gap:16px 26px;margin-top:22px}
+#pin .pad button{width:76px;height:76px;border-radius:50%;background:#1a1a1a;font-size:30px;font-weight:400}
+#pin .pad button:active{background:#3a3a3a}
+#pin .pad button.blank{background:transparent;font-size:15px;color:var(--text2)}
+#pin .pfoot{margin-top:26px;min-height:24px}
+#pin.busy .pad{opacity:.4;pointer-events:none}
 .toast{position:fixed;left:50%;transform:translateX(-50%);bottom:calc(var(--safe-b) + 150px);background:#fff;color:#000;padding:10px 18px;border-radius:999px;font-size:14px;font-weight:600;z-index:60;opacity:0;transition:opacity .2s;pointer-events:none}
 .toast.show{opacity:1}
 </style>
@@ -150,6 +168,7 @@ nav.tabs svg{width:24px;height:24px}
 <div id="overlay" data-a="close"></div>
 <div id="sheet" role="dialog" aria-modal="true"></div>
 <div class="toast" id="toast"></div>
+<div id="pin" aria-modal="true" role="dialog"></div>
 
 <script>
 "use strict";
@@ -200,17 +219,131 @@ function defaults(){
   cats.push({id:"autre", name:"Autre", emoji:"📦", limit:0, slot:-1});
   return {v:1, onboarded:false, categories:cats, fixed:[], cycles:[], tx:[], savings:{mode:"fixed", value:0}};
 }
-let S;
-function load(){
-  try { const raw = localStorage.getItem(KEY); S = raw ? JSON.parse(raw) : defaults(); }
-  catch(e){ S = defaults(); }
+/* Les données sont chiffrées (AES-GCM 256) avec une clé dérivée du code (PBKDF2-SHA256).
+   La clé n'existe qu'en mémoire tant que l'app est déverrouillée. */
+const ENC = "depenses-land-enc-v1", LOCKINFO = "depenses-land-lock";
+const ITER = 600000;
+let S = null, cryptoKey = null, salt = null, saveChain = Promise.resolve(), externalBusy = false, pendingAdd = false;
+
+const b64 = buf => btoa(String.fromCharCode(...new Uint8Array(buf)));
+const unb64 = s => Uint8Array.from(atob(s), c => c.charCodeAt(0));
+async function deriveKey(pin, saltBytes, iter){
+  const base = await crypto.subtle.importKey("raw", new TextEncoder().encode(pin), "PBKDF2", false, ["deriveKey"]);
+  return crypto.subtle.deriveKey({name:"PBKDF2", salt:saltBytes, iterations:iter, hash:"SHA-256"}, base, {name:"AES-GCM", length:256}, false, ["encrypt","decrypt"]);
+}
+async function encryptWith(key, saltBytes, obj){
+  const iv = crypto.getRandomValues(new Uint8Array(12));
+  const ct = await crypto.subtle.encrypt({name:"AES-GCM", iv}, key, new TextEncoder().encode(JSON.stringify(obj)));
+  return {v:1, iter:ITER, salt:b64(saltBytes), iv:b64(iv), ct:b64(ct)};
+}
+// renvoie {state, key, salt} ou lève une erreur si le code est faux
+async function decryptBlob(blob, pin){
+  const s = unb64(blob.salt), key = await deriveKey(pin, s, blob.iter || ITER);
+  const pt = await crypto.subtle.decrypt({name:"AES-GCM", iv:unb64(blob.iv)}, key, unb64(blob.ct));
+  return {state: JSON.parse(new TextDecoder().decode(pt)), key, salt:s};
+}
+function fixState(){
   if(!S.categories.find(c => c.id === "autre")) S.categories.push({id:"autre", name:"Autre", emoji:"📦", limit:0, slot:-1});
 }
 function save(){
-  try { localStorage.setItem(KEY, JSON.stringify(S)); }
-  catch(e){ toast("Impossible d'enregistrer"); }
+  if(!cryptoKey || !S) return;
+  const key = cryptoKey, s = salt, snap = JSON.parse(JSON.stringify(S));
+  saveChain = saveChain.then(async () => {
+    const blob = await encryptWith(key, s, snap);
+    localStorage.setItem(ENC, JSON.stringify(blob));
+  }).catch(() => toast("Impossible d'enregistrer"));
 }
 if(navigator.storage && navigator.storage.persist) navigator.storage.persist().catch(()=>{});
+
+/* ============ Pavé de code ============ */
+// opts: {title, sub, cancel:bool, check: async code => true | "message d'erreur"}
+function pinPad(opts){
+  return new Promise(resolve => {
+    const el = $("#pin"); let code = "";
+    el.innerHTML = `<div class="pbrand">Dépenses land</div>
+      <div class="ptitle">${opts.title}</div><div class="psub">${opts.sub || ""}</div>
+      <div class="dots">${"<i></i>".repeat(6)}</div><div class="perr"></div>
+      <div class="pad">${[1,2,3,4,5,6,7,8,9].map(n => `<button data-k="${n}">${n}</button>`).join("")}
+        <button class="blank" data-k="cancel">${opts.cancel ? "Annuler" : ""}</button><button data-k="0">0</button><button class="blank" data-k="del" aria-label="Effacer">⌫</button></div>
+      <div class="pfoot">${opts.foot || ""}</div>`;
+    el.classList.add("open");
+    const dots = el.querySelectorAll(".dots i"), err = el.querySelector(".perr"), dw = el.querySelector(".dots");
+    const paint = () => dots.forEach((d,i) => d.classList.toggle("on", i < code.length));
+    el.onclick = async e => {
+      const b = e.target.closest("button"); if(!b || el.classList.contains("busy")) return;
+      if(b.dataset.a){ return; } // liens du pied gérés ailleurs
+      const k = b.dataset.k;
+      if(k === "cancel"){ if(opts.cancel){ el.classList.remove("open"); el.onclick = null; resolve(null); } return; }
+      if(k === "del"){ code = code.slice(0,-1); paint(); return; }
+      if(code.length >= 6) return;
+      code += k; err.textContent = ""; paint();
+      if(code.length < 6) return;
+      el.classList.add("busy");
+      await new Promise(r => setTimeout(r, 60));
+      let res = true;
+      try { res = opts.check ? await opts.check(code) : true; } catch(x){ res = "Erreur, réessaie"; }
+      el.classList.remove("busy");
+      if(res === true){ el.classList.remove("open"); el.onclick = null; resolve(code); }
+      else { err.textContent = res; dw.classList.remove("shake"); void dw.offsetWidth; dw.classList.add("shake"); code = ""; paint(); }
+    };
+  });
+}
+const tooSimple = c => /^(\d)\1{5}$/.test(c) || "0123456789".includes(c) || "9876543210".includes(c);
+async function choosePin(title){
+  for(;;){
+    const c1 = await pinPad({title, sub:"6 chiffres. Ne l'oublie pas : sans lui, les données sont perdues.", check: async c => tooSimple(c) ? "Code trop simple, choisis-en un autre" : true});
+    let ok = false;
+    await pinPad({title:"Confirme ton code", sub:"Tape-le une deuxième fois.", check: async c => { ok = c === c1; return true; }});
+    if(ok) return c1;
+    toast("Les codes ne correspondent pas");
+  }
+}
+function lockInfo(){ try { return JSON.parse(localStorage.getItem(LOCKINFO)) || {fails:0, until:0}; } catch(e){ return {fails:0, until:0}; } }
+async function unlock(){
+  const blob = JSON.parse(localStorage.getItem(ENC));
+  await pinPad({title:"Entre ton code", foot:`<button class="link" data-a="forgot">Code oublié ?</button>`, check: async code => {
+    const li = lockInfo();
+    if(Date.now() < li.until) return `Trop d'essais. Réessaie dans ${Math.ceil((li.until - Date.now())/1000)} s`;
+    try {
+      const r = await decryptBlob(blob, code);
+      S = r.state; cryptoKey = r.key; salt = r.salt; fixState();
+      localStorage.setItem(LOCKINFO, JSON.stringify({fails:0, until:0}));
+      return true;
+    } catch(e){
+      li.fails++;
+      if(li.fails >= 5) li.until = Date.now() + 30000 * Math.pow(2, Math.min(li.fails - 5, 6));
+      localStorage.setItem(LOCKINFO, JSON.stringify(li));
+      return li.fails >= 5 ? "Code incorrect. Patiente un peu avant de réessayer" : "Code incorrect";
+    }
+  }});
+  viewIdx = null; tab = "home"; render();
+  if(pendingAdd && S.onboarded){ pendingAdd = false; txSheet(); }
+}
+async function lockApp(){
+  if(!cryptoKey || externalBusy) return;
+  await saveChain;
+  cryptoKey = null; S = null; salt = null;
+  closeSheet(); $("#app").innerHTML = ""; $("#tabs").hidden = true; $("#fab").hidden = true;
+  unlock();
+}
+document.addEventListener("visibilitychange", () => { if(document.hidden) lockApp(); });
+window.addEventListener("pagehide", () => lockApp());
+function setBusy(){ externalBusy = true; clearTimeout(setBusy._t); setBusy._t = setTimeout(() => externalBusy = false, 120000); }
+function clearBusy(){ setTimeout(() => { externalBusy = false; clearTimeout(setBusy._t); }, 800); }
+
+async function changePin(){
+  const blob = JSON.parse(localStorage.getItem(ENC));
+  const old = await pinPad({title:"Code actuel", cancel:true, check: async c => { try { await decryptBlob(blob, c); return true; } catch(e){ return "Code incorrect"; } }});
+  if(old === null) return;
+  const nc = await choosePin("Nouveau code");
+  const s = crypto.getRandomValues(new Uint8Array(16));
+  cryptoKey = await deriveKey(nc, s, ITER); salt = s; save(); await saveChain;
+  toast("Code modifié ✓");
+}
+function wipeAll(){
+  localStorage.removeItem(ENC); localStorage.removeItem(KEY); localStorage.removeItem(LOCKINFO);
+  location.reload();
+}
 
 /* ============ Logique ============ */
 const cat = id => S.categories.find(c => c.id === id) || S.categories.find(c => c.id === "autre");
@@ -472,12 +605,18 @@ function renderSettings(app){
     <div class="row tap" data-a="editcat"><b>+ Ajouter une catégorie</b><span></span></div></div>
   <h2>Rappels et raccourci</h2>
   <div class="card rows"><div class="row tap" data-a="help"><span>Recevoir un rappel chaque soir / bouton « + Dépense »</span><span>›</span></div></div>
+  <h2>Sécurité</h2>
+  <div class="card rows">
+    <div class="row tap" data-a="changepin"><span>Changer mon code</span><span>›</span></div>
+    <div class="row tap" data-a="lock"><span>Verrouiller maintenant</span><span>›</span></div>
+  </div>
+  <p class="hint">L'app se verrouille dès que tu la quittes. Tes données sont chiffrées avec ton code.</p>
   <h2>Sauvegarde</h2>
   <div class="card rows">
-    <div class="row tap" data-a="export"><span>Exporter une sauvegarde</span><span>›</span></div>
+    <div class="row tap" data-a="export"><span>Exporter une sauvegarde (chiffrée)</span><span>›</span></div>
     <div class="row tap" data-a="import"><span>Restaurer une sauvegarde</span><span>›</span></div>
   </div>
-  <p class="hint">Les données restent uniquement sur ce téléphone. Fais un export de temps en temps (dans Fichiers ou iCloud Drive).</p>
+  <p class="hint">Les données restent uniquement sur ce téléphone. Fais un export de temps en temps (dans Fichiers ou iCloud Drive) : il faudra ton code pour le restaurer.</p>
   <div style="margin-top:28px"><button class="btn danger full" data-a="reset">Tout effacer</button></div>
   <p class="hint" style="text-align:center;margin-top:18px">Dépenses land · v1.0</p>`;
 }
@@ -688,27 +827,41 @@ function helpSheet(){
 
 /* ============ Export / import ============ */
 async function doExport(){
+  await saveChain;
+  const enc = JSON.parse(localStorage.getItem(ENC));
   const name = `depenses-land-sauvegarde-${today()}.json`;
-  const blob = new Blob([JSON.stringify(S, null, 1)], {type:"application/json"});
+  const blob = new Blob([JSON.stringify({format:"depenses-land-chiffre", ...enc})], {type:"application/json"});
+  setBusy();
   try {
     const file = new File([blob], name, {type:"application/json"});
-    if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file], title:"Sauvegarde Dépenses land"}); return; }
-  } catch(e){ if(e && e.name === "AbortError") return; }
+    if(navigator.canShare && navigator.canShare({files:[file]})){ await navigator.share({files:[file], title:"Sauvegarde Dépenses land"}); clearBusy(); return; }
+  } catch(e){ if(e && e.name === "AbortError"){ clearBusy(); return; } }
   const a = document.createElement("a"); a.href = URL.createObjectURL(blob); a.download = name;
   document.body.appendChild(a); a.click(); setTimeout(() => { URL.revokeObjectURL(a.href); a.remove(); }, 1000);
+  clearBusy();
 }
 function doImport(){
   const inp = document.createElement("input"); inp.type = "file"; inp.accept = "application/json,.json";
+  inp.addEventListener("cancel", clearBusy);
   inp.onchange = async () => {
-    const f = inp.files[0]; if(!f) return;
+    const f = inp.files[0]; if(!f){ clearBusy(); return; }
     try {
       const d = JSON.parse(await f.text());
-      if(!d || !Array.isArray(d.tx) || !Array.isArray(d.categories) || !Array.isArray(d.cycles)) throw 0;
+      let state = null;
+      if(d && d.format === "depenses-land-chiffre"){
+        clearBusy();
+        const code = await pinPad({title:"Code de la sauvegarde", sub:"Le code utilisé au moment de l'export.", cancel:true, check: async c => {
+          try { state = (await decryptBlob(d, c)).state; return true; } catch(e){ return "Code incorrect"; }
+        }});
+        if(code === null) return;
+      } else state = d;
+      if(!state || !Array.isArray(state.tx) || !Array.isArray(state.categories) || !Array.isArray(state.cycles)) throw 0;
       if(!confirm("Remplacer toutes les données actuelles par cette sauvegarde ?")) return;
-      S = d; save(); viewIdx = null; render(); toast("Sauvegarde restaurée ✓");
+      S = state; fixState(); save(); viewIdx = null; render(); toast("Sauvegarde restaurée ✓");
     } catch(e){ toast("Fichier invalide"); }
+    finally { clearBusy(); }
   };
-  inp.click();
+  setBusy(); inp.click();
 }
 
 /* ============ Onboarding ============ */
@@ -811,7 +964,10 @@ document.addEventListener("click", e => {
     case "help": helpSheet(); break;
     case "export": doExport(); break;
     case "import": doImport(); break;
-    case "reset": if(confirm("Effacer toutes les données ? Cette action est définitive.") && confirm("Vraiment tout effacer ?")){ S = defaults(); ob = {step:0, courant:"", livret:"", payDate:"", salary:"", fixedPaid:true, savedAlready:""}; save(); render(); } break;
+    case "reset": if(confirm("Effacer toutes les données ? Cette action est définitive.") && confirm("Vraiment tout effacer ?")) wipeAll(); break;
+    case "forgot": if(confirm("Sans le code, les données ne peuvent pas être récupérées. Tu peux restaurer une sauvegarde plus tard, mais il faudra le code utilisé lors de l'export.\n\nEffacer les données et recommencer ?") && confirm("Vraiment tout effacer ?")) wipeAll(); break;
+    case "changepin": changePin(); break;
+    case "lock": lockApp(); break;
     case "obnext": obNext(); break;
     case "obprev": obCollect(); ob.step--; render(); break;
   }
@@ -819,8 +975,19 @@ document.addEventListener("click", e => {
 document.addEventListener("keydown", e => { if(e.key === "Enter" && sheetSave && e.target.tagName === "INPUT"){ e.preventDefault(); sheetSave(); } });
 
 /* ============ Démarrage ============ */
-load(); render();
-if(S.onboarded && /[?&]add\b/.test(location.search)){ history.replaceState(null, "", location.pathname); txSheet(); }
+(async function boot(){
+  if(/[?&]add\b/.test(location.search)){ pendingAdd = true; history.replaceState(null, "", location.pathname); }
+  if(!window.crypto || !crypto.subtle){ $("#app").innerHTML = `<div class="empty">Ouvre l'app depuis son adresse https dans Safari.</div>`; return; }
+  if(localStorage.getItem(ENC)){ unlock(); return; }
+  // première ouverture (ou ancienne version non chiffrée) : création du code
+  let legacy = null; try { legacy = JSON.parse(localStorage.getItem(KEY)); } catch(e){}
+  const code = await choosePin("Choisis ton code");
+  salt = crypto.getRandomValues(new Uint8Array(16));
+  cryptoKey = await deriveKey(code, salt, ITER);
+  S = legacy || defaults(); fixState(); save(); await saveChain;
+  localStorage.removeItem(KEY);
+  render();
+})();
 if("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(()=>{}));
 </script>
 </body>
