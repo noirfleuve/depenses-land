@@ -217,7 +217,7 @@ function toast(msg){ const t = $("#toast"); t.textContent = msg; t.classList.add
 function defaults(){
   const cats = DEFAULT_CATS.map(([name,emoji],i) => ({id:uid(), name, emoji, limit:0, slot:i}));
   cats.push({id:"autre", name:"Autre", emoji:"📦", limit:0, slot:-1});
-  return {v:1, onboarded:false, categories:cats, fixed:[], cycles:[], tx:[], savings:{mode:"fixed", value:0}};
+  return {v:1, onboarded:false, categories:cats, fixed:[], cycles:[], tx:[], rules:{}, savings:{mode:"fixed", value:0}};
 }
 /* Les données sont chiffrées (AES-GCM 256) avec une clé dérivée du code (PBKDF2-SHA256).
    La clé n'existe qu'en mémoire tant que l'app est déverrouillée. */
@@ -494,7 +494,7 @@ function renderHome(app){
   <h2>Dernières opérations</h2>
   <div class="card rows">${recent.length ? recent.map(txRow).join("") : `<div class="empty">Aucune opération pour l'instant.<br>Touche <b>+</b> pour ajouter une dépense.</div>`}</div>
   ${recent.length ? `<div style="text-align:center;margin-top:12px"><button class="link" data-a="tab" data-t="hist">Tout voir</button></div>` : ""}
-  <div style="text-align:center;margin-top:22px"><button class="btn ghost sm" data-a="newcycle">J'ai reçu ma paie</button></div>`;
+  <div style="display:flex;gap:10px;justify-content:center;flex-wrap:wrap;margin-top:22px"><button class="btn ghost sm" data-a="importshot">📷 Importer une capture</button><button class="btn ghost sm" data-a="newcycle">J'ai reçu ma paie</button></div>`;
 }
 
 /* ============ Historique ============ */
@@ -603,6 +603,12 @@ function renderSettings(app){
   <h2>Catégories et plafonds</h2>
   <div class="card rows">${S.categories.map(c => `<div class="row tap" data-a="editcat" data-id="${c.id}"><div class="l"><span class="dot" style="background:${catColor(c)}"></span><span class="t">${c.emoji} ${esc(c.name)}</span></div><span class="sub num">${c.limit > 0 ? "plafond " + money0(c.limit) : "sans plafond"} ›</span></div>`).join("")}
     <div class="row tap" data-a="editcat"><b>+ Ajouter une catégorie</b><span></span></div></div>
+  <h2>Import de captures</h2>
+  <div class="card rows">
+    <div class="row tap" data-a="importshot"><span>📷 Importer une capture d'écran</span><span>›</span></div>
+    <div class="row tap" data-a="forgetrules"><span>Oublier les libellés appris</span><span class="sub num">${Object.keys(S.rules || {}).length} ›</span></div>
+  </div>
+  <p class="hint">L'app retient la catégorie que tu choisis pour chaque libellé bancaire et te la propose la fois suivante.</p>
   <h2>Rappels et raccourci</h2>
   <div class="card rows"><div class="row tap" data-a="help"><span>Recevoir un rappel chaque soir / bouton « + Dépense »</span><span>›</span></div></div>
   <h2>Sécurité</h2>
@@ -649,6 +655,7 @@ function txSheet(t){
   const draw = () => {
     const body = `
     <h3>${isNew ? "Nouvelle opération" : "Modifier l'opération"}</h3>
+    ${isNew ? `<button type="button" class="btn ghost full sm" data-a="importshot" style="margin-bottom:14px">📷 Importer une capture d'écran</button>` : ""}
     ${st.type !== "adj" ? `<div class="seg" style="margin-bottom:14px">
       <button type="button" data-a="ttype" data-v="dep" class="${st.type === "dep" ? "on" : ""}">Dépense</button>
       <button type="button" data-a="ttype" data-v="rev" class="${st.type === "rev" ? "on" : ""}">Rentrée</button>
@@ -864,6 +871,294 @@ function doImport(){
   setBusy(); inp.click();
 }
 
+/* ============ Import par capture d'écran ============ */
+// La lecture du texte (OCR) se fait sur le téléphone : seule la bibliothèque est téléchargée, les images ne quittent jamais l'appareil.
+const OCR = {
+  lib: "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/tesseract.min.js",
+  worker: "https://cdn.jsdelivr.net/npm/tesseract.js@6.0.1/dist/worker.min.js",
+  core: "https://cdn.jsdelivr.net/npm/tesseract.js-core@6.1.2",
+  lang: "https://cdn.jsdelivr.net/npm/@tesseract.js-data/fra@1.0.0/4.0.0_best_int"
+};
+let ocrWorker = null;
+function loadScript(src){
+  return new Promise((res, rej) => { const s = document.createElement("script"); s.src = src; s.onload = res; s.onerror = () => rej(new Error("load")); document.head.appendChild(s); });
+}
+async function getOcr(onProgress){
+  if(ocrWorker) return ocrWorker;
+  if(!window.Tesseract) await loadScript(OCR.lib);
+  ocrWorker = await Tesseract.createWorker("fra", 1, {
+    workerPath: OCR.worker, corePath: OCR.core, langPath: OCR.lang,
+    logger: m => { if(onProgress && m.status) onProgress(m); }
+  });
+  await ocrWorker.setParameters({preserve_interword_spaces: "1"});
+  return ocrWorker;
+}
+function fileToCanvas(file){
+  return new Promise((res, rej) => {
+    const img = new Image(), url = URL.createObjectURL(file);
+    img.onload = () => {
+      let w = img.naturalWidth, h = img.naturalHeight;
+      const scale = w < 1000 ? 1000 / w : 1; // agrandit les petites images
+      const c = document.createElement("canvas"); c.width = Math.round(w*scale); c.height = Math.round(h*scale);
+      const g = c.getContext("2d"); g.drawImage(img, 0, 0, c.width, c.height); URL.revokeObjectURL(url); res(c);
+    };
+    img.onerror = () => { URL.revokeObjectURL(url); rej(new Error("img")); };
+    img.src = url;
+  });
+}
+// Mode sombre : on inverse l'image pour que le texte soit noir sur blanc
+function ocrCanvas(src){
+  const c = document.createElement("canvas"); c.width = src.width; c.height = src.height;
+  const g = c.getContext("2d"); g.drawImage(src, 0, 0);
+  const d = g.getImageData(0, 0, c.width, c.height), p = d.data;
+  let sum = 0; for(let i = 0; i < p.length; i += 40) sum += p[i]*.3 + p[i+1]*.59 + p[i+2]*.11;
+  const dark = sum / (p.length / 40) < 110;
+  for(let i = 0; i < p.length; i += 4){
+    let l = p[i]*.3 + p[i+1]*.59 + p[i+2]*.11; if(dark) l = 255 - l;
+    p[i] = p[i+1] = p[i+2] = l;
+  }
+  g.putImageData(d, 0, 0); return c;
+}
+// Couleur dominante du texte d'une zone (vert = crédit, rouge = débit)
+function zoneTint(canvas, b){
+  const x = Math.max(0, Math.floor(b.x0)), y = Math.max(0, Math.floor(b.y0)), w = Math.max(1, Math.floor(b.x1 - b.x0)), h = Math.max(1, Math.floor(b.y1 - b.y0));
+  const p = canvas.getContext("2d").getImageData(x, y, w, h).data;
+  let n = 0, gr = 0, rd = 0;
+  for(let i = 0; i < p.length; i += 4){
+    const r = p[i], g = p[i+1], bl = p[i+2], mx = Math.max(r,g,bl), mn = Math.min(r,g,bl);
+    if(mx - mn < 60) continue; n++;
+    if(g > r + 30 && g >= bl - 10) gr++; else if(r > g + 40 && r > bl + 20) rd++;
+  }
+  if(n < 8) return null;
+  return gr > rd * 2 && gr > n * .4 ? "green" : rd > gr * 2 && rd > n * .4 ? "red" : null;
+}
+
+const MONTHS_FR = {janv:1, janvier:1, fevr:2, fevrier:2, fev:2, mars:3, avr:4, avril:4, mai:5, juin:6, juil:7, juillet:7, aout:8, sept:9, septembre:9, oct:10, octobre:10, nov:11, novembre:11, dec:12, decembre:12};
+const norm = s => s.normalize("NFD").replace(/[̀-ͯ]/g, "").toLowerCase();
+function inferYear(m, d){
+  const t = new Date(), y = t.getFullYear();
+  const cand = new Date(y, m-1, d);
+  return cand > new Date(y, t.getMonth(), t.getDate() + 3) ? y - 1 : y;
+}
+function mkDate(d, m, y){
+  if(!(m >= 1 && m <= 12 && d >= 1 && d <= 31)) return null;
+  if(!y) y = inferYear(m, d); else if(y < 100) y += 2000;
+  return `${y}-${pad(m)}-${pad(d)}`;
+}
+// Ligne qui n'est qu'une date (en-tête de groupe) ?
+function parseDateHeader(text){
+  const t = norm(text).replace(/[^a-z0-9\/ .']/g, " ").replace(/\s+/g, " ").trim();
+  if(/^aujourd ?'? ?hui\b/.test(t)) return today();
+  if(/^hier\b/.test(t)) return addDays(today(), -1);
+  let m = t.match(/^(?:(?:lun|mar|mer|jeu|ven|sam|dim)[a-z]*\.? )?(\d{1,2}) ([a-z]{3,9})\.?(?: (\d{4}))?$/);
+  if(m && MONTHS_FR[m[2]] ) return mkDate(+m[1], MONTHS_FR[m[2]], m[3] ? +m[3] : 0);
+  m = t.match(/^(\d{1,2})[\/.](\d{1,2})(?:[\/.](\d{2,4}))?$/);
+  if(m) return mkDate(+m[1], +m[2], m[3] ? +m[3] : 0);
+  return null;
+}
+const AMT_RE = /([+\-−–]?)\s?((?:\d{1,3}(?:[   .']\d{3})+|\d+)[,.]\d{2})\s?(?:€|eur|e|c)?\s*([+\-−–]?)\s*$/i;
+function parseAmount(text){
+  const m = text.match(AMT_RE); if(!m) return null;
+  const v = parseFloat(m[2].replace(/[   .']/g, "").replace(",", ".").replace(/(\d+)\.(\d{2})$/, "$1.$2"));
+  const sgn = m[1] || m[3];
+  return {value: v, sign: /[-−–]/.test(sgn) ? -1 : sgn === "+" ? 1 : 0, rest: text.slice(0, m.index).trim()};
+}
+const NOISE = /\b(paiement|payment|par carte|carte|cb|achat|prlv|prelevement|prelev|sepa|vir|virement|instantane|inst|recu|emis|de|du|la|le|les|des|fact|facture|ref|mandat|ech|retrait|dab|psc|europe|france|fr|sas|sa|sarl|www|com)\b/g;
+function cleanLabel(raw){
+  let s = raw.replace(/^[\s\-•·|>]+/, "").replace(/\b\d{1,2}[\/.]\d{1,2}(?:[\/.]\d{2,4})?\b/g, " ").replace(/\s+/g, " ").trim();
+  return s.replace(/[|_]+/g, " ").trim();
+}
+function labelKey(raw){
+  const t = norm(raw).replace(/[^a-z ]/g, " ").replace(NOISE, " ").replace(/\b[a-z]\b/g, " ").replace(/\s+/g, " ").trim();
+  return t.split(" ").slice(0, 3).join(" ");
+}
+function niceLabel(raw){
+  const t = cleanLabel(raw).replace(/^(paiement (par )?(carte|cb)|achat cb|carte|cb|prlv( sepa)?|pr[ée]l[èe]vement( sepa)?|vir(ement)? (sepa )?(inst(antane)? )?(recu|emis)?|vir)\s*(x\d+\s*)?(\d{4}\s+)?/i, "").trim();
+  const s = t || cleanLabel(raw);
+  return s.length > 2 ? s.charAt(0).toUpperCase() + s.slice(1).toLowerCase() : s;
+}
+const CAT_WORDS = {
+  "Courses": ["carrefour","leclerc","auchan","lidl","intermarche","super u","hyper u","utile","casino","monoprix","franprix","aldi","netto","spar","biocoop","picard","boulangerie","grand frais","primeur","marche","supermarche","drive"],
+  "Transport": ["sncf","oui go","ouigo","total","esso","bp ","shell","avia","station","peage","autoroute","vinci","sanef","aprr","asf","uber","bolt","heetch","ratp","tisseo","chronoplus","txik","parking","indigo","carburant","blablacar","flixbus","lime"],
+  "Resto": ["mcdo","mc donalds","mcdonalds","mc donald","mcdonald","burger","kfc","restaurant","resto","pizza","sushi","deliveroo","uber eats","ubereats","just eat","starbucks","cafe","brasserie","tacos","subway","quick","five guys","pokawa","creperie","kebab","bistrot","snack"],
+  "Abonnements": ["netflix","spotify","deezer","disney","amazon prime","prime video","apple com","apple.com","itunes","canal","youtube","free mobile","freebox","orange","sfr","bouygues","sosh","red by","icloud","playstation","xbox","abonnement","chatgpt","openai","basic fit","fitness park","onair"],
+  "Shopping": ["amazon","zara","h m","h&m","kiabi","primark","shein","zalando","fnac","darty","decathlon","ikea","action","sephora","vinted","cdiscount","boulanger","leroy merlin","castorama","nocibe","bershka","pull bear","jules","celio","gemo","la halle","temu","aliexpress"],
+  "Santé": ["pharmacie","pharma","docteur","medecin","dr ","laboratoire","labo","mutuelle","dentiste","opticien","optique","hopital","clinique","kine","osteo","doctolib"],
+  "Loisirs": ["cinema","pathe","ugc","cgr","mega cgr","ticketmaster","fnac spectacles","steam","bowling","musee","concert","festival","escape","karting","laser game","piscine","parc"],
+  "Logement": ["loyer","edf","engie","totalenergies","total energies","veolia","suez","eau","assurance habitation","maif","macif","matmut","axa","gmf","maaf","foncia","nexity","syndic","gaz"]
+};
+const CAT_INDEX = Object.entries(CAT_WORDS).flatMap(([c, ws]) => ws.map(w => [w, c])).sort((a,b) => b[0].length - a[0].length);
+function guessCat(raw){
+  const t = " " + norm(raw).replace(/[^a-z0-9&. ]/g, " ").replace(/\s+/g, " ") + " ";
+  for(const [w, cname] of CAT_INDEX){
+    const re = new RegExp("(^|[^a-z])" + w.trim().replace(/[.*+?^${}()|[\]\\&]/g, "\\$&") + (w.endsWith(" ") ? "\\b" : "([^a-z]|$)"));
+    if(re.test(t)){ const c = S.categories.find(x => norm(x.name) === norm(cname)); if(c) return c.id; }
+  }
+  return "autre";
+}
+const INCOME_HINT = /\b(vir(ement)?\s*(sepa\s*)?(inst\w*\s*)?(recu|de)|remise|rembt|remboursement|salaire|paie|caf|cpam|pole emploi|france travail|avoir)\b/i;
+
+// Transforme les lignes lues en opérations
+function parseLines(lines, tintCanvas){
+  const out = []; let curDate = null, pendingText = "";
+  for(const ln of lines){
+    const text = ln.text.replace(/\s+/g, " ").trim(); if(!text) continue;
+    const nt = norm(text);
+    if(/\bsolde\b|operations? a venir|rechercher|filtrer|toutes les operations|mes comptes|compte courant|cheques? \/|^\d{1,2}:\d{2}/.test(nt)) { pendingText = ""; continue; }
+    const hd = parseDateHeader(text);
+    if(hd){ curDate = hd; pendingText = ""; continue; }
+    const a = parseAmount(text);
+    if(!a || !(a.value > 0)){ pendingText = text.length > 2 ? text : pendingText; continue; }
+    let label = a.rest, date = curDate;
+    // date en début de ligne (ex. « 12/12 CARREFOUR »)
+    const dm = label.match(/^(\d{1,2})[\/.](\d{1,2})(?:[\/.](\d{2,4}))?\s+/);
+    if(dm){ date = mkDate(+dm[1], +dm[2], dm[3] ? +dm[3] : 0) || date; label = label.slice(dm[0].length); }
+    if(label.replace(/[^a-zA-Z]/g, "").length < 3 && pendingText){ label = pendingText; }
+    pendingText = "";
+    // date dans le libellé CB (ex. « CB CARREFOUR 1012 »)
+    if(!date){ const m2 = label.match(/\b(\d{2})(\d{2})\b/); if(m2) date = mkDate(+m2[1], +m2[2], 0); }
+    let sign = a.sign;
+    if(sign === 0 && tintCanvas && ln.bbox){
+      const b = ln.bbox, tint = zoneTint(tintCanvas, {x0: b.x0 + (b.x1 - b.x0) * .55, y0: b.y0, x1: b.x1, y1: b.y1});
+      if(tint === "green") sign = 1; else if(tint === "red") sign = -1;
+    }
+    if(sign === 0) sign = INCOME_HINT.test(label) ? 1 : -1;
+    out.push({raw: label, date: date || today(), amount: r2(a.value), sign});
+  }
+  return out;
+}
+
+// Classe chaque opération : nouvelle, doublon, charge fixe, salaire, épargne
+function classify(ops){
+  S.rules = S.rules || {};
+  const cs = cyclesSorted();
+  return ops.map(o => {
+    const key = labelKey(o.raw), rule = S.rules[key] || {};
+    const it = {id: uid(), key, date: o.date, amount: o.amount, label: niceLabel(o.raw), raw: o.raw, type: o.sign > 0 ? "rev" : "dep", cat: null, dir: "in", status: "new", fixedId: null, maybeFixed: null, checked: true};
+    if(/\blivret\b|\blva\b|\bldds?\b|epargne/.test(norm(o.raw))){ it.type = "epa"; it.dir = o.sign > 0 ? "out" : "in"; }
+    if(it.type === "dep") it.cat = rule.cat || guessCat(o.raw);
+    // doublon : même montant, même type, à ± 3 jours d'une opération déjà saisie
+    const dup = S.tx.find(t => !t.fixed && !t.salary && t.type === it.type && Math.abs(t.amount - it.amount) < 0.01 && Math.abs(daysBetween(t.date, it.date)) <= 3 && (it.type !== "epa" || t.dir === it.dir));
+    if(dup){ it.status = "dup"; it.checked = false; return it; }
+    if(it.type === "dep"){
+      const fixedA = S.fixed.filter(f => f.active !== false);
+      let f = rule.fixedId ? fixedA.find(x => x.id === rule.fixedId) : null;
+      if(!f && !rule.notFixed){
+        const words = s => norm(s).replace(/[^a-z0-9 ]/g, " ").split(/\s+/).filter(w => w.length >= 3);
+        const lab = " " + norm(o.raw).replace(/[^a-z0-9 ]/g, " ") + " ";
+        f = fixedA.find(x => Math.abs(x.amount - it.amount) <= Math.max(1, x.amount * .05) && words(x.name).some(w => lab.includes(" " + w)));
+        if(!f){
+          const near = fixedA.find(x => Math.abs(x.amount - it.amount) < 0.01 && it.amount >= 5);
+          if(near){ it.maybeFixed = near.id; it.status = "maybe"; }
+        }
+      }
+      if(f){ it.status = "fixed"; it.fixedId = f.id; it.checked = false; it.cat = f.cat; }
+      else if(it.maybeFixed){ it.fixedId = it.maybeFixed; it.checked = false; it.cat = S.fixed.find(x => x.id === it.maybeFixed).cat; }
+    }
+    if(it.type === "rev"){
+      const sal = S.tx.find(t => t.salary && Math.abs(t.amount - it.amount) <= Math.max(5, t.amount * .05) && Math.abs(daysBetween(t.date, it.date)) <= 6);
+      if(sal || rule.salary){ it.status = "salary"; it.checked = false; }
+    }
+    if(it.type === "epa"){
+      const ep = S.tx.find(t => t.type === "epa" && t.dir === it.dir && Math.abs(t.amount - it.amount) < 0.01 && Math.abs(daysBetween(t.date, it.date)) <= 15);
+      if(ep){ it.status = "dup"; it.checked = false; }
+    }
+    return it;
+  });
+}
+
+let importItems = [];
+function importStart(){
+  const inp = document.createElement("input"); inp.type = "file"; inp.accept = "image/*"; inp.multiple = true;
+  inp.addEventListener("cancel", clearBusy);
+  inp.onchange = async () => {
+    const files = [...inp.files]; if(!files.length){ clearBusy(); return; }
+    openSheet(`<h3>Lecture de la capture</h3><p class="hint" id="ocr-st">Préparation…</p><div class="bar"><i id="ocr-bar" style="width:3%"></i></div>
+      <p class="hint" style="margin-top:14px">La lecture se fait sur ton téléphone. La première fois, l'outil de lecture se télécharge (quelques secondes).</p>`, null);
+    const st = t => { const e = $("#ocr-st"); if(e) e.textContent = t; }, bar = v => { const e = $("#ocr-bar"); if(e) e.style.width = Math.round(v*100) + "%"; };
+    try {
+      let all = [];
+      const w = await getOcr(m => { if(m.status === "recognizing text") bar(.1 + .9 * m.progress); else st(m.status.includes("load") ? "Chargement de l'outil de lecture…" : "Préparation…"); });
+      for(let k = 0; k < files.length; k++){
+        st(`Lecture de l'image ${k+1} / ${files.length}…`); bar(.1);
+        const c = await fileToCanvas(files[k]);
+        const r = await w.recognize(ocrCanvas(c), {}, {blocks: true, text: true});
+        const lines = (r.data.blocks || []).flatMap(b => b.paragraphs.flatMap(p => p.lines)).map(l => ({text: l.text, bbox: l.bbox}));
+        all = all.concat(parseLines(lines, c));
+      }
+      clearBusy();
+      // retire les doublons entre plusieurs captures qui se chevauchent
+      const seen = new Set(); all = all.filter(o => { const k = o.date + "|" + o.amount + "|" + labelKey(o.raw); if(seen.has(k)) return false; seen.add(k); return true; });
+      if(!all.length){ openSheet(`<h3>Aucune opération trouvée</h3><p class="hint">Je n'ai pas réussi à lire d'opérations sur cette image. Essaie avec une capture d'écran nette de la liste des opérations (pas une photo).</p><div class="actions"><button class="btn" data-a="close">OK</button></div>`, null); return; }
+      importItems = classify(all);
+      importReview();
+    } catch(e){
+      clearBusy();
+      openSheet(`<h3>Lecture impossible</h3><p class="hint">L'outil de lecture n'a pas pu se charger. Vérifie ta connexion internet (nécessaire la première fois) et réessaie.</p><div class="actions"><button class="btn" data-a="close">OK</button></div>`, null);
+    }
+  };
+  setBusy(); inp.click();
+}
+const STATUS_TXT = {dup:"Déjà dans l'app", fixed:"Charge fixe déjà comptée", salary:"Salaire déjà compté", maybe:"Charge fixe ?"};
+function importReview(){
+  const n = importItems.filter(i => i.checked).length;
+  const catOpts = sel => S.categories.map(c => `<option value="${c.id}" ${c.id === sel ? "selected" : ""}>${c.emoji} ${esc(c.name)}</option>`).join("");
+  openSheet(`<h3>Vérifie avant d'ajouter</h3>
+    <p class="hint" style="margin-bottom:12px">${importItems.length} opération${importItems.length > 1 ? "s" : ""} lue${importItems.length > 1 ? "s" : ""}. Corrige si besoin, décoche ce que tu ne veux pas ajouter.</p>
+    ${importItems.map((it, k) => `<div class="card" style="padding:12px;margin-bottom:8px;${it.checked ? "" : "opacity:.55"}" data-imp="${k}">
+      <div style="display:flex;gap:10px;align-items:center">
+        <input type="checkbox" data-a="impchk" data-k="${k}" ${it.checked ? "checked" : ""} style="width:22px;height:22px;flex:none;padding:0;-webkit-appearance:checkbox;appearance:auto;accent-color:#fff">
+        <input data-f="label" data-k="${k}" value="${esc(it.label)}" style="flex:1;padding:8px 10px">
+      </div>
+      <div style="display:grid;grid-template-columns:1.25fr .9fr 1fr;gap:6px;margin-top:8px">
+        <input type="date" data-f="date" data-k="${k}" value="${it.date}" style="padding:8px;min-height:40px;font-size:14px">
+        <input data-f="amount" data-k="${k}" inputmode="decimal" class="num" value="${it.amount.toFixed(2).replace(".", ",")}" style="padding:8px;text-align:right">
+        <select data-f="type" data-k="${k}" style="padding:8px 6px;font-size:13px"><option value="dep" ${it.type === "dep" ? "selected" : ""}>Dépense</option><option value="rev" ${it.type === "rev" ? "selected" : ""}>Rentrée</option><option value="epa" ${it.type === "epa" ? "selected" : ""}>Livret A</option></select>
+      </div>
+      ${it.type === "dep" ? `<select data-f="cat" data-k="${k}" style="margin-top:8px;padding:8px;font-size:14px">${catOpts(it.cat)}</select>` : ""}
+      ${it.maybeFixed ? `<select data-f="fx" data-k="${k}" style="margin-top:8px;padding:8px;font-size:14px;border-color:rgba(251,179,21,.6)">
+          <option value="fixed" ${it.status !== "newforced" ? "selected" : ""}>C'est ma charge fixe « ${esc(S.fixed.find(f => f.id === it.maybeFixed).name)} » (déjà comptée)</option>
+          <option value="new" ${it.status === "newforced" ? "selected" : ""}>Non, c'est une nouvelle dépense</option></select>` : ""}
+      ${STATUS_TXT[it.status] && it.status !== "maybe" ? `<div class="hint" style="margin-top:6px">↳ ${STATUS_TXT[it.status]}</div>` : ""}
+    </div>`).join("")}
+    <div class="actions" style="position:sticky;bottom:0;background:#0d0d0d;padding:10px 0"><button class="btn ghost" data-a="close">Annuler</button><button class="btn" data-a="save">Ajouter ${n}</button></div>`,
+  () => importCommit());
+}
+function importSync(){
+  document.querySelectorAll("#sheet [data-f]").forEach(el => {
+    const it = importItems[+el.dataset.k], f = el.dataset.f;
+    if(f === "label") it.label = el.value.trim();
+    if(f === "date") it.date = el.value || it.date;
+    if(f === "amount"){ const v = parseAmt(el.value); if(v > 0) it.amount = v; }
+    if(f === "cat") it.cat = el.value;
+  });
+}
+function importCommit(){
+  importSync();
+  S.rules = S.rules || {};
+  let added = 0;
+  for(const it of importItems){
+    if(it.key){
+      if(it.maybeFixed){ if(it.status === "newforced") S.rules[it.key] = {...S.rules[it.key], notFixed: true, fixedId: undefined}; else S.rules[it.key] = {...S.rules[it.key], fixedId: it.maybeFixed, notFixed: undefined}; }
+      if(it.type === "dep" && it.checked && it.cat) S.rules[it.key] = {...S.rules[it.key], cat: it.cat};
+    }
+    if(!it.checked) continue;
+    const o = {id: uid(), ts: Date.now(), type: it.type, amount: it.amount, date: it.date, note: it.label, imported: true};
+    if(it.type === "dep") o.cat = it.cat || "autre";
+    if(it.type === "epa") o.dir = it.dir;
+    S.tx.push(o); added++;
+  }
+  importItems = []; save(); closeSheet(); render(); toast(added ? `${added} opération${added > 1 ? "s" : ""} ajoutée${added > 1 ? "s" : ""} ✓` : "Rien d'ajouté");
+}
+document.addEventListener("change", e => {
+  const el = e.target;
+  if(!el.closest || !el.closest("#sheet") || !importItems.length) return;
+  if(el.dataset.a === "impchk"){ importSync(); importItems[+el.dataset.k].checked = el.checked; importReview(); }
+  else if(el.dataset.f === "type"){ importSync(); const it = importItems[+el.dataset.k]; it.type = el.value; if(it.type === "dep" && !it.cat) it.cat = guessCat(it.raw); if(it.type === "epa") it.dir = "in"; it.maybeFixed = it.type === "dep" ? it.maybeFixed : null; importReview(); }
+  else if(el.dataset.f === "fx"){ importSync(); const it = importItems[+el.dataset.k]; if(el.value === "new"){ it.status = "newforced"; it.checked = true; } else { it.status = "maybe"; it.checked = false; } importReview(); }
+});
+
+
 /* ============ Onboarding ============ */
 let ob = {step:0, courant:"", livret:"", payDate:"", salary:"", fixedPaid:true, savedAlready:""};
 function renderOnboarding(app){
@@ -968,6 +1263,8 @@ document.addEventListener("click", e => {
     case "forgot": if(confirm("Sans le code, les données ne peuvent pas être récupérées. Tu peux restaurer une sauvegarde plus tard, mais il faudra le code utilisé lors de l'export.\n\nEffacer les données et recommencer ?") && confirm("Vraiment tout effacer ?")) wipeAll(); break;
     case "changepin": changePin(); break;
     case "lock": lockApp(); break;
+    case "importshot": closeSheet(); importStart(); break;
+    case "forgetrules": if(confirm("Oublier toutes les catégories apprises pour les libellés bancaires ?")){ S.rules = {}; save(); render(); toast("C'est fait"); } break;
     case "obnext": obNext(); break;
     case "obprev": obCollect(); ob.step--; render(); break;
   }
@@ -988,7 +1285,14 @@ document.addEventListener("keydown", e => { if(e.key === "Enter" && sheetSave &&
   localStorage.removeItem(KEY);
   render();
 })();
-if("serviceWorker" in navigator) window.addEventListener("load", () => navigator.serviceWorker.register("sw.js").catch(()=>{}));
+if("serviceWorker" in navigator) window.addEventListener("load", () => {
+  navigator.serviceWorker.register("sw.js", {updateViaCache:"none"}).then(reg => {
+    document.addEventListener("visibilitychange", () => { if(!document.hidden) reg.update().catch(()=>{}); });
+  }).catch(()=>{});
+  // une nouvelle version a pris le relais : on recharge si l'app est verrouillée (aucune saisie perdue)
+  let reloaded = false;
+  navigator.serviceWorker.addEventListener("controllerchange", () => { if(!reloaded && !cryptoKey){ reloaded = true; location.reload(); } });
+});
 </script>
 </body>
 </html>
