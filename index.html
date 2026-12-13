@@ -26,6 +26,7 @@
 html,body{margin:0;background:var(--bg);color:var(--text)}
 body{font-family:-apple-system,BlinkMacSystemFont,"SF Pro Text","Helvetica Neue",Arial,sans-serif;font-size:16px;line-height:1.35;-webkit-font-smoothing:antialiased;overscroll-behavior-y:none;-webkit-touch-callout:none}
 button{font:inherit;color:inherit;background:none;border:0;padding:0;cursor:pointer}
+[data-a]{cursor:pointer}
 button,.tap,.chip,.seg button,nav.tabs button,.cal-d{touch-action:manipulation;-webkit-user-select:none;user-select:none}
 input,select{font:inherit;font-size:16px;color:var(--text);background:var(--card2);border:1px solid var(--line);border-radius:12px;padding:13px 14px;width:100%;outline:none;-webkit-appearance:none;appearance:none}
 input:focus,select:focus{border-color:#fff}
@@ -117,6 +118,11 @@ nav.tabs svg{width:24px;height:24px}
 .chip{background:var(--card2);border:1px solid var(--line);border-radius:14px;min-height:64px;padding:10px 6px;font-size:13px;display:flex;flex-direction:column;align-items:center;justify-content:center;gap:4px;text-align:center;transition:transform .1s ease, background-color .1s}
 .chip:active{transform:scale(.94);background:#2a2a2a}
 .chip .e{font-size:20px}
+.emojis{display:grid;grid-template-columns:repeat(6,1fr);gap:6px}
+.emojis button{height:48px;border-radius:12px;background:var(--card2);border:1px solid var(--line);font-size:22px;transition:transform .1s}
+.emojis button:active{transform:scale(.9)}
+.emojis button.on{background:#fff;border-color:#fff}
+.addbtn{margin-top:10px}
 .chip.on{background:#fff;color:#000;border-color:#fff}
 .actions{display:flex;gap:10px;margin-top:18px}
 .actions .btn{flex:1}
@@ -462,6 +468,7 @@ function wipeAll(){
 
 /* ============ Logique de base ============ */
 const cat = id => S.categories.find(c => c.id === id) || S.categories.find(c => c.id === "autre");
+const fixedIco = f => (f && f.emoji) || cat(f && f.cat).emoji;
 const catColor = c => (c && c.slot >= 0 && c.slot < 8) ? PALETTE[c.slot] : NEUTRAL;
 const cyclesSorted = () => [...S.cycles].sort((a,b) => a.start.localeCompare(b.start));
 function cycleRange(i){
@@ -492,6 +499,8 @@ function balances(){
 function balanceAt(d){ let b = 0; for(const t of S.tx) if(!t.noBalance && t.date <= d) b += txDelta(t); return r2(b); }
 // opération antérieure au solde de départ : déjà comprise dedans
 const isBeforeBaseline = d => !!(S.baseline && d < S.baseline);
+// salaire de référence (sert aux prévisions et pré-remplit la paie)
+function refSalary(){ return S.salaryBase > 0 ? S.salaryBase : lastSalary(); }
 function lastSalary(){
   const cs = cyclesSorted(), last = cs[cs.length-1]; if(!last) return 0;
   const t = S.tx.find(x => x.salary && x.cycleId === last.id);
@@ -542,7 +551,7 @@ function ensureFixed(){
 // Paies à venir (estimées) jusqu'à une date
 function futurePaies(to){
   const cs = cyclesSorted(), last = cs[cs.length-1]; if(!last) return [];
-  const out = [], td = today(), sal = lastSalary();
+  const out = [], td = today(), sal = refSalary();
   for(let k = 1; k < 30; k++){
     let d = addMonths(last.start, k);
     if(d <= td) d = addDays(td, 1);
@@ -623,7 +632,7 @@ function dailyAvg(){
 function projection(to){
   const td = today(), daily = S.settings.projDaily ? dailyAvg() : 0;
   const ev = {}; const add = (d, e) => (ev[d] = ev[d] || []).push(e);
-  for(const o of futureFixed(td, to)) add(o.date, {kind:"fixed", label:o.f.name, amount:-o.f.amount, ico:cat(o.f.cat).emoji});
+  for(const o of futureFixed(td, to)) add(o.date, {kind:"fixed", label:o.f.name, amount:-o.f.amount, ico:fixedIco(o.f)});
   for(const p of futurePaies(to)){
     add(p.date, {kind:"paie", label:"Paie (estimée)", amount:p.amount, ico:"💶"});
     if(p.saving > 0) add(p.date, {kind:"epa", label:"Épargne → Livret A", amount:-p.saving, ico:"🐷"});
@@ -642,7 +651,10 @@ function projection(to){
 function alertsFor(i){
   const out = [], s = stats(i), r = s.r, b = balances(), td = today();
   if(!r) return out;
-  if(r.isLast && td >= r.estEnd) out.push({k:"info", tag:"Nouveau cycle ?", msg:`Ta paie devait arriver vers le ${fmtD(r.estEnd)}. Si elle est tombée, démarre un nouveau cycle.`, btn:["newcycle","J'ai reçu ma paie"]});
+  const cs0 = cyclesSorted(), firstStart = cs0[0] && cs0[0].start;
+  const orphans = firstStart ? S.tx.filter(t => t.type !== "adj" && t.date < firstStart) : [];
+  if(orphans.length) out.push({k:"warn", tag:"▲ Opérations non comptées", msg:`${orphans.length} opération${orphans.length > 1 ? "s sont datées" : " est datée"} d'avant le début de ton cycle (${fmtD(firstStart)}) : ${orphans.length > 1 ? "elles ne comptent" : "elle ne compte"} pas dans ton reste à vivre. Ta dernière paie est sûrement arrivée plus tôt.`, btn:["editcycle","Corriger la date de paie"]});
+  if(r.isLast && td >= addDays(r.estEnd, -3)) out.push({k:"info", tag:"💶 Ta paie arrive", msg:`Prévue vers le ${fmtD(r.estEnd)}. Dès qu'elle est sur ton compte, renseigne le montant exact${refSalary() ? ` (référence : ${money(refSalary())})` : ""}.`, btn:["newcycle","Renseigner ma paie"]});
   if(b.courant < 0) out.push({k:"crit", tag:"⚠ Découvert", msg:`Ton compte courant est à ${money(b.courant)}.`});
   if(s.reste < 0) out.push({k:"crit", tag:"⚠ Budget dépassé", msg:`Tu as dépensé ${money(-s.reste)} de plus que prévu sur ce cycle.`});
   if(r.isLast && b.courant >= 0 && td < r.estEnd){
@@ -744,7 +756,7 @@ function celebrate(e, title, text){
 
 /* ============ Affichage des opérations ============ */
 function txLabel(t){
-  if(t.type === "dep"){ const c = cat(t.cat); return {ico:c.emoji, title: t.note || c.name, meta: (t.note ? c.name : "") + (t.fixed ? (t.note ? " · " : "") + "charge fixe" : "")}; }
+  if(t.type === "dep"){ const c = cat(t.cat), fx = t.fixedId && S.fixed.find(f => f.id === t.fixedId); return {ico: fx && fx.emoji ? fx.emoji : c.emoji, title: t.note || c.name, meta: (t.note ? c.name : "") + (t.fixed ? (t.note ? " · " : "") + "charge fixe" : "")}; }
   if(t.type === "rev") return {ico:"💶", title: t.note || "Rentrée d'argent", meta: t.salary ? "salaire" : "rentrée"};
   if(t.type === "epa") return {ico: t.dir === "out" ? "↩︎" : "🐷", title: t.dir === "out" ? "Retrait du Livret A" : "Vers le Livret A", meta: t.note || "épargne"};
   return {ico:"⚖︎", title: t.note || (t.account === "livret" ? "Ajustement Livret A" : "Ajustement compte courant"), meta:"ajustement"};
@@ -993,28 +1005,31 @@ function renderCharts(app){
 const fixedWhen = f => f.dayFrom ? (f.dayTo && f.dayTo !== f.dayFrom ? `entre le ${f.dayFrom} et le ${f.dayTo}` : `le ${f.dayFrom}`) : "⚠ date à préciser";
 function fixedListHTML(){
   const total = S.fixed.filter(f => f.active !== false).reduce((a,f) => a + f.amount, 0);
-  return S.fixed.map(f => `<div class="row tap" data-a="editfixed" data-id="${f.id}"><div class="l"><div class="ico">${cat(f.cat).emoji}</div><div style="min-width:0;${f.active === false ? "opacity:.4" : ""}"><div class="t">${esc(f.name)}</div><div class="meta" style="${f.dayFrom ? "" : "color:var(--warn)"}">${fixedWhen(f)}</div></div></div><span class="amt num">${money(f.amount)} ›</span></div>`).join("")
+  return S.fixed.map(f => `<div class="row tap" data-a="editfixed" data-id="${f.id}"><div class="l"><div class="ico">${fixedIco(f)}</div><div style="min-width:0;${f.active === false ? "opacity:.4" : ""}"><div class="t">${esc(f.name)}</div><div class="meta" style="${f.dayFrom ? "" : "color:var(--warn)"}">${fixedWhen(f)}</div></div></div><span class="amt num">${money(f.amount)} ›</span></div>`).join("")
     + (S.fixed.length ? `<div class="row"><span class="sub">Total par mois</span><b class="num">${money(total)}</b></div>` : "")
-    + `<div class="row tap" data-a="editfixed"><b>+ Ajouter une charge fixe</b><span></span></div>`;
+    + (S.fixed.length ? "" : `<div class="empty" style="padding:14px">Aucune charge fixe pour l'instant.</div>`);
 }
 function renderSettings(app){
   const r = cycleRange(curIdx()), sv = S.savings;
   app.innerHTML = `<div class="head"><div class="brand">Réglages</div></div>
   <h2 style="margin-top:0">Charges fixes</h2>
   <div class="card rows">${fixedListHTML()}</div>
+  <button class="btn ghost full addbtn" data-a="editfixed">+ Ajouter une charge fixe</button>
   <p class="hint">Saisies une seule fois : elles sont déduites automatiquement chaque mois à leur date de prélèvement.</p>
   <h2>Cycle en cours</h2>
   <div class="card rows">
     <div class="row tap" data-a="editcycle"><span>Début du cycle (jour de paie)</span><span class="amt num">${fmtD(r.start)} ›</span></div>
     <div class="row tap" data-a="newcycle"><span>J'ai reçu ma paie → nouveau cycle</span><span>›</span></div>
   </div>
+  <h2>Salaire</h2>
+  <div class="card rows"><div class="row tap" data-a="salbase"><div style="min-width:0"><div>Salaire de référence</div><div class="meta">Sert aux prévisions ; le montant exact se renseigne à chaque paie</div></div><span class="amt num">${refSalary() ? money(refSalary()) : "—"} ›</span></div></div>
   <h2>Épargne payée en premier</h2>
   <div class="card rows"><div class="row tap" data-a="savings"><span>Chaque paie, vers le Livret A</span><span class="amt num">${sv.mode === "percent" ? `${sv.value} % du salaire` : money(sv.value)} ›</span></div></div>
   <h2>Prévisions</h2>
   <div class="card rows"><label class="row" style="cursor:pointer"><div style="min-width:0"><div>Inclure mes dépenses du quotidien</div><div class="meta">Estimées d'après ta moyenne des 30 derniers jours</div></div><span class="switch"><input type="checkbox" data-a="projtoggle" ${S.settings.projDaily ? "checked" : ""}><i></i></span></label></div>
   <h2>Catégories et plafonds</h2>
-  <div class="card rows">${S.categories.map(c => `<div class="row tap" data-a="editcat" data-id="${c.id}"><div class="l"><span class="dot" style="background:${catColor(c)}"></span><span class="t">${c.emoji} ${esc(c.name)}</span></div><span class="sub num">${c.limit > 0 ? "plafond " + money0(c.limit) : "sans plafond"} ›</span></div>`).join("")}
-    <div class="row tap" data-a="editcat"><b>+ Ajouter une catégorie</b><span></span></div></div>
+  <div class="card rows">${S.categories.map(c => `<div class="row tap" data-a="editcat" data-id="${c.id}"><div class="l"><span class="dot" style="background:${catColor(c)}"></span><span class="t">${c.emoji} ${esc(c.name)}</span></div><span class="sub num">${c.limit > 0 ? "plafond " + money0(c.limit) : "sans plafond"} ›</span></div>`).join("")}</div>
+  <button class="btn ghost full addbtn" data-a="editcat">+ Ajouter une catégorie</button>
   <h2>Récompenses et rappel</h2>
   <div class="card rows">
     <div class="row tap" data-a="rewards"><span>🏅 Badges et récompenses</span><span>›</span></div>
@@ -1043,7 +1058,7 @@ function renderSettings(app){
   </div>
   <p class="hint">Les données restent uniquement sur ce téléphone. Fais un export de temps en temps (dans Fichiers ou iCloud Drive) : il faudra ton code pour le restaurer.</p>
   <div style="margin-top:28px"><button class="btn danger full" data-a="reset">Tout effacer</button></div>
-  <p class="hint" style="text-align:center;margin-top:18px">Dépenses land · v2.0</p>`;
+  <p class="hint" style="text-align:center;margin-top:18px">Dépenses land · v2.1</p>`;
 }
 /* ============ Import par capture d'écran ============ */
 // La lecture du texte (OCR) se fait sur le téléphone : seule la bibliothèque est téléchargée, les images ne quittent jamais l'appareil.
@@ -1395,13 +1410,13 @@ function txSheet(t){
 
 function newCycleSheet(){
   const cs = cyclesSorted(), last = cs[cs.length-1];
-  const sal0 = lastSalary();
+  const sal0 = refSalary();
   const minDate = last ? addDays(last.start, 1) : "";
   openSheet(`
     <h3>Nouveau cycle</h3>
     <p class="hint" style="margin-bottom:14px">Indique le jour où ta paie est arrivée. L'épargne du mois part vers le Livret A ; les charges fixes, elles, sont déduites toutes seules à leur date de prélèvement.</p>
     <div class="field"><label>Date de la paie</label><input id="c-date" type="date" value="${today() > minDate ? today() : minDate}" min="${minDate}"></div>
-    <div class="field"><label>Salaire reçu</label><input id="c-sal" inputmode="decimal" class="num" placeholder="0,00" value="${sal0 ? String(sal0).replace(".", ",") : ""}"></div>
+    <div class="field"><label>Montant exact reçu${S.salaryBase ? ` (référence ${money(S.salaryBase)})` : ""}</label><input id="c-sal" inputmode="decimal" class="num" placeholder="0,00" value="${sal0 ? String(sal0).replace(".", ",") : ""}"></div>
     <div class="field"><label>Épargne à mettre de côté (vers Livret A)</label><input id="c-epa" inputmode="decimal" class="num" value="${String(savingsFor(sal0)).replace(".", ",")}"></div>
     <div class="actions"><button class="btn ghost" data-a="close">Annuler</button><button class="btn" data-a="save">Démarrer</button></div>`,
   () => {
@@ -1422,14 +1437,20 @@ function newCycleSheet(){
 function editCycleSheet(){
   const cs = cyclesSorted(), i = cs.length - 1, c = cs[i], prev = cs[i-1];
   openSheet(`<h3>Début du cycle en cours</h3>
-    <div class="field"><label>Date de la paie</label><input id="e-date" type="date" value="${c.start}" ${prev ? `min="${addDays(prev.start,1)}"` : ""}></div>
-    <p class="hint">Change seulement la date de début du cycle. Les opérations ne sont pas déplacées.</p>
+    <div class="field"><label>Date à laquelle ta paie est arrivée</label><input id="e-date" type="date" value="${c.start}" max="${today()}" ${prev ? `min="${addDays(prev.start,1)}"` : ""}></div>
+    <p class="hint">Toutes les opérations à partir de cette date comptent dans le cycle. Le salaire et l'épargne du mois sont déplacés à cette date, et les charges fixes déjà passées sont recalculées.</p>
     <div class="actions"><button class="btn ghost" data-a="close">Annuler</button><button class="btn" data-a="save">Valider</button></div>`,
   () => {
     const d = $("#e-date").value;
-    if(!d || (prev && d <= prev.start)){ toast("Date invalide"); return; }
-    S.cycles.find(x => x.id === c.id).start = d;
-    save(); closeSheet(); render(); toast("Modifié ✓");
+    if(!d || d > today() || (prev && d <= prev.start)){ toast("Date invalide"); return; }
+    const old = c.start, cy = S.cycles.find(x => x.id === c.id); cy.start = d;
+    for(const t of S.tx){
+      if((t.salary && t.cycleId === c.id) || (t.type === "epa" && t.note === "Épargne du mois" && t.date === old)) t.date = d;
+      if(t.type === "adj" && t.note === "Solde de départ" && t.date >= d) t.date = addDays(d, -1);
+    }
+    if(!prev) for(const f of S.fixed) if(!f.since || f.since === old || f.since > d) f.since = d;
+    ensureFixed();
+    save(); closeSheet(); viewIdx = null; render(); toast("Cycle mis à jour ✓");
   });
 }
 
@@ -1490,9 +1511,12 @@ function catSheet(id){
   });
 }
 
+const FIXED_EMOJIS = ["🏠","💡","💧","🔥","📱","🌐","📺","🎵","🎬","☁️","🚗","⛽","🛡️","🏥","💊","🏋️","🐶","🐱","👶","🎓","💳","🏦","🧾","🅿️","🚌","🎮","📰","🍔","✂️","❤️"];
+let pickEmoji = null;
 function fixedSheet(id){
   const f = id ? S.fixed.find(x => x.id === id) : null;
   pickCat = f ? f.cat : (S.categories[0] && S.categories[0].id);
+  pickEmoji = f ? (f.emoji || null) : null;
   openSheet(`<h3>${f ? "Modifier la charge fixe" : "Nouvelle charge fixe"}</h3>
     <div class="field"><label>Nom</label><input id="x-name" value="${f ? esc(f.name) : ""}" placeholder="ex. Loyer, Netflix, Assurance"></div>
     <div class="field"><label>Montant par mois</label><input id="x-amt" inputmode="decimal" class="num" value="${f ? String(f.amount).replace(".", ",") : ""}" placeholder="0,00"></div>
@@ -1504,6 +1528,9 @@ function fixedSheet(id){
       </div>
       <p class="hint">Si c'est toujours le même jour, mets le même chiffre deux fois. L'app la déduit dès le premier jour de la fourchette, par prudence.</p>
     </div>
+    <div class="field"><label>Icône</label><div class="emojis">${FIXED_EMOJIS.map(e => `<button type="button" class="${e === pickEmoji ? "on" : ""}" data-a="pickemoji" data-e="${e}">${e}</button>`).join("")}</div>
+      <input id="x-emo" maxlength="4" placeholder="ou tape n'importe quel emoji" value="${pickEmoji && !FIXED_EMOJIS.includes(pickEmoji) ? pickEmoji : ""}" style="margin-top:8px;text-align:center">
+      <p class="hint">Sans choix, c'est l'icône de la catégorie qui s'affiche.</p></div>
     <div class="field"><label>Catégorie</label>${catChips(pickCat)}</div>
     ${f ? `<label class="check"><input type="checkbox" id="x-act" ${f.active !== false ? "checked" : ""}><span class="grow">Active (déduite chaque mois)</span></label>` : (S.onboarded ? `<p class="hint">Elle sera déduite à partir de sa prochaine date de prélèvement. Si elle est déjà passée ce mois-ci, ajoute-la aussi comme dépense.</p>` : "")}
     <div class="actions">${f ? `<button class="btn danger" data-a="delfixed" data-id="${f.id}">Supprimer</button>` : `<button class="btn ghost" data-a="close">Annuler</button>`}<button class="btn" data-a="save">Valider</button></div>`,
@@ -1515,11 +1542,24 @@ function fixedSheet(id){
     if(!(d2 >= 1 && d2 <= 31)) d2 = d1;
     if(d2 < d1) [d1, d2] = [d2, d1];
     const o = f || {id:uid(), since: S.onboarded ? today() : null};
-    Object.assign(o, {name, amount:amt, cat:pickCat, dayFrom:d1, dayTo:d2, active: f ? $("#x-act").checked : true});
+    const typed = $("#x-emo").value.trim();
+    Object.assign(o, {name, amount:amt, cat:pickCat, emoji: typed || pickEmoji || null, dayFrom:d1, dayTo:d2, active: f ? $("#x-act").checked : true});
     if(!f) S.fixed.push(o);
     if(S.onboarded && ensureFixed()) {}
     haptic(); save(); closeSheet(); render(); toast("Enregistré ✓");
   }, f ? null : "#x-name");
+}
+
+function salBaseSheet(){
+  openSheet(`<h3>Salaire de référence</h3>
+    <p class="hint" style="margin-bottom:14px">Ton salaire habituel. Il sert à prévoir tes prochains mois ; le montant exact (± 100 €) se renseigne à chaque paie.</p>
+    <div class="field"><input id="sb-val" class="amount-in num" inputmode="decimal" placeholder="0,00 €" value="${S.salaryBase ? String(S.salaryBase).replace(".", ",") : ""}"></div>
+    <div class="actions"><button class="btn ghost" data-a="close">Annuler</button><button class="btn" data-a="save">Valider</button></div>`,
+  () => {
+    const v = parseAmt($("#sb-val").value);
+    if(!(v > 0)){ toast("Indique un montant"); return; }
+    S.salaryBase = v; haptic(); save(); closeSheet(); render(); toast("Enregistré ✓");
+  }, "#sb-val");
 }
 
 function planSheet(id, date){
@@ -1580,8 +1620,8 @@ function rewardsSheet(){
         <div class="meta">${g.n}${r.claimed ? " · offerte le " + fmtD(r.claimed) : ""}</div>
         <div class="bar"><i class="${r.claimed ? "dim" : ""}" style="width:${(pr / r.target * 100).toFixed(1)}%"></i></div>
         ${done && !r.claimed ? `<button class="btn sm" style="margin-top:10px" data-a="claim" data-id="${r.id}">Je me l'offre 🎉</button>` : ""}
-      </div>`; }).join("") : `<div class="empty">Fixe-toi un objectif et la récompense qui va avec.<br>Ex. « 4 semaines sous le budget → un resto ».</div>`}
-      <div class="row tap" data-a="editreward"><b>+ Nouvelle récompense</b><span></span></div></div>
+      </div>`; }).join("") : `<div class="empty">Fixe-toi un objectif et la récompense qui va avec.<br>Ex. « 4 semaines sous le budget → un resto ».</div>`}</div>
+    <button class="btn ghost full addbtn" data-a="editreward">+ Nouvelle récompense</button>
     <div class="caps" style="margin:18px 2px 10px">Badges · ${unlocked} / ${BADGES.length}</div>
     <div class="badges">${BADGES.map(b => `<div class="badge ${S.badges[b.id] ? "" : "lock"}"><span class="e">${b.e}</span>${b.n}<div class="d">${S.badges[b.id] ? "Le " + fmtD(S.badges[b.id]) : b.d}</div></div>`).join("")}</div>
     <div class="actions"><button class="btn" data-a="close">Fermer</button></div>`, null);
@@ -1616,6 +1656,13 @@ function helpSheet(){
       <li>Touche <b>OK</b>. C'est prêt.</li>
     </ol>
     <p class="hint">La notification te rappelle de noter, ensuite ouvre Dépenses land depuis son icône. Si tu n'as rien dépensé, touche « Aucune dépense aujourd'hui » pour garder ta série.</p>
+    <p style="margin:18px 0 6px"><b>💶 Rappel de paie, le 30 de chaque mois</b></p>
+    <ol style="padding-left:20px;line-height:1.7;margin:0;font-size:15px">
+      <li>Raccourcis → <b>Automatisation</b> → <b>+</b> → <b>Heure de la journée</b>.</li>
+      <li>Choisis l'heure (ex. <b>18:00</b>), puis <b>Mensuel</b> et le jour <b>30</b> → <b>Exécuter immédiatement</b> → <b>Suivant</b>.</li>
+      <li><b>Nouveau raccourci vide</b> → action <b>Afficher la notification</b> : <b>💶 Ta paie est arrivée ? Renseigne le montant exact dans Dépenses land</b>.</li>
+    </ol>
+    <p class="hint">En février (pas de 30), l'app t'affiche de toute façon la carte « Ta paie arrive » sur l'accueil dès 3 jours avant la date prévue.</p>
     <div class="actions"><button class="btn ghost" data-a="close">Plus tard</button><button class="btn" data-a="reminderdone">C'est fait</button></div>`, null);
 }
 
@@ -1676,12 +1723,13 @@ function renderOnboarding(app){
     <div class="field" style="margin-top:20px"><label>Compte courant</label><input id="o-cour" inputmode="decimal" class="num" placeholder="ex. 845,20 (ou -30,00)" value="${ob.courant}"></div>
     <div class="field"><label>Livret A</label><input id="o-liv" inputmode="decimal" class="num" placeholder="ex. 1200" value="${ob.livret}"></div>`;
   if(st === 2) body = `<h1>Charges fixes</h1><p>Tout ce qui part chaque mois : loyer, abonnements, assurance, téléphone… avec la période où c'est prélevé. Tu ne les saisis qu'une fois.</p>
-    <div class="card rows" style="margin-top:20px">${fixedListHTML()}</div>`;
+    <div class="card rows" style="margin-top:20px">${fixedListHTML()}</div>
+    <button class="btn ghost full addbtn" data-a="editfixed">+ Ajouter une charge fixe</button>`;
   if(st === 3) body = `<h1>Épargne</h1><p>Combien veux-tu mettre de côté sur ton Livret A à chaque paie ? Mieux vaut un petit montant tenu qu'un gros abandonné.</p>
     <div class="card rows" style="margin-top:20px"><div class="row tap" data-a="savings"><span>Chaque paie</span><span class="amt num">${S.savings.mode === "percent" ? `${S.savings.value} %` : money(S.savings.value)} ›</span></div></div>`;
   if(st === 4) body = `<h1>Ce mois-ci</h1><p>Le cycle en cours a commencé à ta dernière paie.</p>
-    <div class="field" style="margin-top:20px"><label>Date de ta dernière paie</label><input id="o-date" type="date" value="${ob.payDate || today()}" max="${today()}"></div>
-    <div class="field"><label>Montant du salaire</label><input id="o-sal" inputmode="decimal" class="num" placeholder="ex. 1650" value="${ob.salary}"></div>
+    <div class="field" style="margin-top:20px"><label>Date à laquelle ta dernière paie est arrivée</label><input id="o-date" type="date" value="${ob.payDate || ""}" max="${today()}"></div>
+    <div class="field"><label>Montant reçu ce mois-ci</label><input id="o-sal" inputmode="decimal" class="num" placeholder="ex. 1650" value="${ob.salary}"></div>
     <div class="field"><label>Déjà mis sur le Livret A depuis cette paie</label><input id="o-sv" inputmode="decimal" class="num" placeholder="0" value="${ob.savedAlready}"></div>
     <p class="hint">Les charges fixes déjà prélevées ce mois-ci sont reconnues toutes seules grâce à leurs dates. Ajoute ensuite les dépenses déjà faites depuis ta paie (bouton + ou capture) : elles compteront dans ton budget du mois, sans être retirées une deuxième fois de ton solde.</p>`;
   app.innerHTML = `<div class="ob">${steps}${body}
@@ -1700,7 +1748,7 @@ function obNext(){
   }
   if(ob.step === 4){
     const sal = parseAmt(ob.salary), sv = parseAmt(ob.savedAlready || "0");
-    if(!ob.payDate){ toast("Indique la date"); return; }
+    if(!ob.payDate){ toast("Indique la date de ta dernière paie"); return; }
     if(!isFinite(sal) || sal < 0){ toast("Indique le salaire"); return; }
     const start = ob.payDate, td = today();
     const c = parseAmt(ob.courant), l = parseAmt(ob.livret || "0") || 0;
@@ -1712,6 +1760,7 @@ function obNext(){
     if(sal > 0) S.tx.push({id:uid(), ts:Date.now(), type:"rev", amount:sal, date:start, note:"Salaire", salary:true, cycleId:cy.id, noBalance:true});
     if(sv > 0) S.tx.push({id:uid(), ts:Date.now(), type:"epa", dir:"in", amount:sv, date:start, note:"Épargne du mois", noBalance:true});
     S.baseline = td;
+    if(!S.salaryBase && sal > 0) S.salaryBase = sal;
     S.fixed.forEach(f => f.since = start);
     S.onboarded = true; ensureFixed();
     save(); tab = "home"; viewIdx = null; render(); toast("C'est parti ✓");
@@ -1734,6 +1783,8 @@ document.addEventListener("click", e => {
     case "ttype": txSheet.st.type = el.dataset.v; txSheet.draw(); break;
     case "tdir": txSheet.st.dir = el.dataset.v; txSheet.draw(); break;
     case "ptype": planSheet.st.type = el.dataset.v; planSheet.draw(); break;
+    case "pickemoji": pickEmoji = el.dataset.e; haptic(); document.querySelectorAll("#sheet .emojis button").forEach(b => b.classList.toggle("on", b.dataset.e === pickEmoji)); const xe = $("#x-emo"); if(xe) xe.value = ""; break;
+    case "salbase": salBaseSheet(); break;
     case "pickcat": pickCat = id; haptic(); document.querySelectorAll("#sheet .chip").forEach(c => c.classList.toggle("on", c.dataset.id === id)); break;
     case "deltx": if(confirm("Supprimer cette opération ?")){ S.tx = S.tx.filter(t => t.id !== id); save(); closeSheet(); render(); toast("Supprimé"); } break;
     case "tab": closeSheet(); tab = el.dataset.t; render(); window.scrollTo(0,0); break;
