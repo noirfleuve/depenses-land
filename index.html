@@ -1057,8 +1057,11 @@ function renderSettings(app){
     <div class="row tap" data-a="import"><span>Restaurer une sauvegarde</span><span>›</span></div>
   </div>
   <p class="hint">Les données restent uniquement sur ce téléphone. Fais un export de temps en temps (dans Fichiers ou iCloud Drive) : il faudra ton code pour le restaurer.</p>
-  <div style="margin-top:28px"><button class="btn danger full" data-a="reset">Tout effacer</button></div>
-  <p class="hint" style="text-align:center;margin-top:18px">Dépenses land · v2.1</p>`;
+  <h2>Recommencer à zéro</h2>
+  <button class="btn danger full" data-a="resetdata">Réinitialiser mes données</button>
+  <p class="hint">Efface toutes les opérations, les soldes et les cycles, puis relance la configuration. Ton code est demandé pour valider.</p>
+  <div style="margin-top:22px;text-align:center"><button class="link" data-a="reset">Tout supprimer, code compris</button></div>
+  <p class="hint" style="text-align:center;margin-top:18px">Dépenses land · v2.2</p>`;
 }
 /* ============ Import par capture d'écran ============ */
 // La lecture du texte (OCR) se fait sur le téléphone : seule la bibliothèque est téléchargée, les images ne quittent jamais l'appareil.
@@ -1550,6 +1553,29 @@ function fixedSheet(id){
   }, f ? null : "#x-name");
 }
 
+function resetSheet(){
+  openSheet(`<h3>Réinitialiser mes données</h3>
+    <p style="margin:0 0 10px">Seront effacés : <b>toutes les opérations, les soldes, les cycles, les dépenses prévues, la série et les badges</b>.</p>
+    <p class="hint" style="margin-bottom:14px">Tu recommenceras la configuration avec tes soldes actuels et la date de ta dernière paie. Ton code ne change pas. Pense à exporter une sauvegarde avant si tu veux pouvoir revenir en arrière.</p>
+    <label class="check"><input type="checkbox" id="rs-keep" checked><span class="grow">Garder mes charges fixes, mes catégories, mon salaire de référence et mon épargne</span></label>
+    <div class="actions"><button class="btn ghost" data-a="close">Annuler</button><button class="btn danger" data-a="save">Continuer</button></div>`,
+  async () => {
+    const keep = $("#rs-keep").checked;
+    closeSheet();
+    const blob = JSON.parse(localStorage.getItem(ENC));
+    const ok = await pinPad({title:"Confirme avec ton code", sub:"Les données effacées ne pourront pas être récupérées.", cancel:true, check: async c => { try { await decryptBlob(blob, c); return true; } catch(e){ return "Code incorrect"; } }});
+    if(ok === null) return;
+    const d = defaults();
+    if(keep){
+      d.categories = S.categories; d.rules = S.rules; d.savings = S.savings; d.settings = S.settings; d.salaryBase = S.salaryBase || null;
+      d.fixed = S.fixed.map(f => ({...f, since:null})); d.ui = S.ui;
+    }
+    S = d; ob = {step:0, courant:"", livret:"", payDate:"", salary:"", savedAlready:""};
+    tab = "home"; viewIdx = null; calMonth = null; calSel = null;
+    save(); await saveChain; render(); window.scrollTo(0,0); toast("Données réinitialisées");
+  });
+}
+
 function salBaseSheet(){
   openSheet(`<h3>Salaire de référence</h3>
     <p class="hint" style="margin-bottom:14px">Ton salaire habituel. Il sert à prévoir tes prochains mois ; le montant exact (± 100 €) se renseigne à chaque paie.</p>
@@ -1785,6 +1811,7 @@ document.addEventListener("click", e => {
     case "ptype": planSheet.st.type = el.dataset.v; planSheet.draw(); break;
     case "pickemoji": pickEmoji = el.dataset.e; haptic(); document.querySelectorAll("#sheet .emojis button").forEach(b => b.classList.toggle("on", b.dataset.e === pickEmoji)); const xe = $("#x-emo"); if(xe) xe.value = ""; break;
     case "salbase": salBaseSheet(); break;
+    case "resetdata": resetSheet(); break;
     case "pickcat": pickCat = id; haptic(); document.querySelectorAll("#sheet .chip").forEach(c => c.classList.toggle("on", c.dataset.id === id)); break;
     case "deltx": if(confirm("Supprimer cette opération ?")){ S.tx = S.tx.filter(t => t.id !== id); save(); closeSheet(); render(); toast("Supprimé"); } break;
     case "tab": closeSheet(); tab = el.dataset.t; render(); window.scrollTo(0,0); break;
