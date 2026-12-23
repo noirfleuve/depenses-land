@@ -1061,7 +1061,7 @@ function renderSettings(app){
   <button class="btn danger full" data-a="resetdata">Réinitialiser mes données</button>
   <p class="hint">Efface toutes les opérations, les soldes et les cycles, puis relance la configuration. Ton code est demandé pour valider.</p>
   <div style="margin-top:22px;text-align:center"><button class="link" data-a="reset">Tout supprimer, code compris</button></div>
-  <p class="hint" style="text-align:center;margin-top:18px">Dépenses land · v2.2</p>`;
+  <p class="hint" style="text-align:center;margin-top:18px">Dépenses land · v2.3</p>`;
 }
 /* ============ Import par capture d'écran ============ */
 // La lecture du texte (OCR) se fait sur le téléphone : seule la bibliothèque est téléchargée, les images ne quittent jamais l'appareil.
@@ -1487,20 +1487,87 @@ function savingsSheet(){
   savingsSheet.st = st; savingsSheet.draw = draw; draw();
 }
 
+/* ============ Sélecteur d'icône avec recherche ============ */
+// emoji + mots-clés (français, sans accents)
+const EMOJI_DB = [
+["🏠","maison logement loyer domicile habitation appartement"],["🏡","maison jardin logement pavillon"],["🏢","immeuble appartement bureau logement syndic"],["🛏️","lit chambre meuble hotel dormir"],["🛋️","canape salon meuble deco"],["🪑","chaise meuble"],["🚪","porte"],["🔑","cle cles serrure location"],["🧹","menage balai entretien nettoyage"],["🧺","linge lessive laverie panier"],["🧼","savon hygiene"],["🧻","papier toilette courses"],["🪴","plante deco jardin"],["🛠️","outil bricolage travaux reparation"],["🔨","marteau bricolage travaux"],["🧰","boite a outils bricolage travaux"],
+["💡","electricite edf lumiere energie ampoule"],["⚡","electricite energie edf courant"],["🔥","gaz chauffage feu energie"],["💧","eau goutte veolia suez"],["🚿","douche eau salle de bain"],["🛁","bain baignoire salle de bain"],["♨️","chauffage chaud"],["❄️","froid clim climatisation hiver"],["🌡️","chauffage temperature"],
+["📱","telephone portable mobile forfait smartphone free orange sfr bouygues sosh"],["☎️","telephone fixe"],["🌐","internet box wifi web freebox"],["📶","wifi reseau internet forfait"],["💻","ordinateur pc laptop informatique"],["🖥️","ecran ordinateur pc"],["⌨️","clavier informatique"],["🖨️","imprimante"],["🎧","casque musique audio ecouteurs spotify deezer"],["🔋","batterie charge"],["☁️","cloud icloud stockage nuage google drive"],["🤖","ia intelligence artificielle chatgpt claude robot"],
+["📺","tele television netflix streaming serie canal disney"],["🎬","cinema film video netflix prime"],["🍿","cinema popcorn film"],["🎵","musique spotify deezer apple music"],["🎶","musique notes concert"],["🎤","micro karaoke concert chant"],["🎮","jeu jeux video playstation xbox nintendo console"],["🕹️","jeu video manette arcade"],["🎲","jeu de societe des"],["📚","livres lecture librairie ecole"],["📖","livre lecture"],["📰","journal presse magazine abonnement"],["🎨","art peinture dessin loisir creatif"],["📷","photo appareil photo"],["🎟️","billet ticket concert spectacle"],["🎭","theatre spectacle"],["🎡","fete foraine parc attraction"],["🎉","fete soiree anniversaire"],["🎁","cadeau anniversaire noel"],["🎄","noel sapin fetes"],["🎂","anniversaire gateau"],["🎈","ballon fete anniversaire"],
+["🚗","voiture auto credit auto vehicule"],["🚙","voiture suv 4x4"],["⛽","essence carburant station total station service plein"],["🔌","recharge electrique prise"],["🛞","pneu garage"],["🔧","garage reparation entretien mecanique"],["🅿️","parking stationnement"],["🚌","bus transport en commun"],["🚇","metro transport"],["🚆","train sncf transport"],["🚄","tgv train sncf ouigo"],["✈️","avion vol voyage vacances"],["🚕","taxi uber vtc"],["🛴","trottinette"],["🚲","velo bicyclette"],["🏍️","moto scooter"],["🛣️","autoroute peage route"],["🧳","valise voyage vacances"],["🏨","hotel voyage"],["🏖️","plage vacances"],["⛰️","montagne ski randonnee"],["🗺️","carte voyage"],
+["🛒","courses supermarche caddie alimentation carrefour leclerc lidl"],["🥖","pain boulangerie baguette"],["🥐","croissant boulangerie viennoiserie"],["🍎","pomme fruit courses"],["🥦","legume brocoli courses"],["🥩","viande boucherie"],["🐟","poisson poissonnerie"],["🧀","fromage"],["🥛","lait"],["🥚","oeuf oeufs"],["🍷","vin alcool apero"],["🍺","biere alcool bar apero"],["🍹","cocktail bar soiree"],["☕","cafe the"],["🍵","the infusion"],["🧃","jus boisson"],["🍬","bonbon sucrerie"],["🍫","chocolat"],
+["🍽️","resto restaurant repas diner"],["🍔","burger fast food mcdo restaurant"],["🍕","pizza"],["🍟","frites fast food"],["🌮","tacos mexicain"],["🍣","sushi japonais"],["🍜","ramen nouilles asiatique"],["🥗","salade healthy"],["🥡","a emporter livraison uber eats deliveroo"],["🛵","livraison deliveroo uber eats scooter"],["🧁","gateau patisserie dessert"],["🍦","glace dessert"],
+["💊","medicament pharmacie sante"],["🏥","hopital clinique sante mutuelle"],["🩺","medecin docteur sante consultation"],["🦷","dentiste dents"],["👓","lunettes opticien"],["🩹","pansement soin"],["💉","vaccin piqure"],["🧠","psy psychologue mental"],["🏋️","sport salle de sport musculation fitness basic fit"],["🧘","yoga meditation bien etre"],["🏃","course running sport"],["⚽","foot football sport club"],["🏀","basket basketball sport"],["🎾","tennis sport"],["🏊","piscine natation"],["🥊","boxe sport combat"],["💆","massage bien etre spa"],["💅","ongles manucure beaute"],["💇","coiffeur cheveux"],["✂️","coiffeur ciseaux coupe"],["💄","maquillage beaute cosmetique sephora"],["🧴","creme soin cosmetique"],
+["🛍️","shopping achats sac magasin"],["👕","vetements tshirt habits"],["👖","jean pantalon vetements"],["👗","robe vetements mode"],["👟","baskets chaussures sneakers"],["👠","chaussures talons"],["👜","sac a main"],["🕶️","lunettes de soleil"],["⌚","montre"],["💍","bijou bague"],["📦","colis commande amazon livraison carton"],
+["💳","carte bancaire cb paiement credit"],["🏦","banque frais bancaires credit pret"],["💰","argent epargne economies sac"],["💶","euro billet argent salaire"],["💸","depense argent dette"],["🪙","piece monnaie"],["🐷","tirelire epargne economies livret"],["📈","investissement bourse placement"],["🧾","facture ticket recu impots"],["📄","document papier contrat"],["🛡️","assurance protection mutuelle"],["⚖️","avocat juridique impots taxe"],["🏛️","impots administration etat taxe"],["📮","courrier poste"],["✉️","courrier lettre enveloppe"],
+["🐶","chien animal veterinaire croquettes"],["🐱","chat animal veterinaire croquettes"],["🐾","animal patte veterinaire"],["🐰","lapin animal"],["🐠","poisson aquarium"],["🐦","oiseau"],["🐴","cheval equitation"],
+["👶","bebe enfant creche"],["🍼","biberon bebe lait"],["🧸","jouet peluche enfant"],["🎓","ecole etudes universite formation diplome"],["✏️","crayon fournitures scolaire"],["🎒","sac ecole scolaire"],["👨‍👩‍👧","famille"],["💑","couple amour"],["❤️","coeur amour don"],["🤝","don association aide"],["🙏","don eglise priere"],
+["🧑‍💻","travail bureau freelance"],["💼","travail bureau pro"],["🖊️","stylo signature"],["📅","calendrier agenda date"],["⏰","reveil alarme"],["🔔","notification rappel cloche"],["🔒","securite cadenas"],["🚬","cigarette tabac"],["🎰","jeux d argent casino pari"],["🎯","objectif cible"],["⭐","etoile favori"],["✨","paillettes divers autre"],["🌙","nuit lune"],["☀️","soleil ete"],["🌳","arbre nature jardin"],["🌸","fleur fleuriste"],["🧡","coeur orange"],["💚","coeur vert ecologie"],["♻️","recyclage ecologie"],["❓","inconnu question autre"],["📌","epingle divers"]
+];
+const normE = s => s.normalize("NFD").replace(/[\u0300-\u036f]/g, "").toLowerCase();
+const DEFAULT_EMOJIS = ["🏠","💡","💧","🔥","📱","🌐","📺","🎵","🎬","☁️","🚗","⛽","🛡️","🏥","💊","🏋️","🐶","🐱","👶","🎓","💳","🏦","🧾","🅿️","🚌","🎮","📰","🍔","✂️","❤️"];
+const isEmoji = s => /\p{Extended_Pictographic}|\p{Regional_Indicator}/u.test(s);
+function firstGrapheme(s){
+  try { const seg = new Intl.Segmenter("fr", {granularity:"grapheme"}); for(const g of seg.segment(s)) if(isEmoji(g.segment)) return g.segment; } catch(e){}
+  const m = s.match(/\p{Extended_Pictographic}(\uFE0F|\u200D\p{Extended_Pictographic})*/u); return m ? m[0] : null;
+}
+function searchEmojis(q){
+  const words = normE(q).trim().split(/\s+/).filter(Boolean);
+  if(!words.length) return DEFAULT_EMOJIS;
+  const scored = [];
+  for(const [e, kw] of EMOJI_DB){
+    const toks = kw.split(" ");
+    let score = 0, all = true;
+    for(const w of words){
+      if(toks.some(t => t === w)) score += 3;
+      else if(toks.some(t => t.startsWith(w))) score += 2;
+      else if(w.length >= 4 && kw.includes(w)) score += 1;
+      else { all = false; break; }
+    }
+    if(all) scored.push([score, e]);
+  }
+  return scored.sort((a,b) => b[0] - a[0]).map(x => x[1]).slice(0, 36);
+}
+let pickEmoji = null;
+function emojiGridHTML(list){
+  return list.length ? list.map(e => `<button type="button" class="${e === pickEmoji ? "on" : ""}" data-a="pickemoji" data-e="${e}">${e}</button>`).join("")
+    : `<div class="hint" style="grid-column:1/-1;text-align:center;padding:10px">Aucun résultat. Essaie un autre mot, ou choisis un emoji avec le clavier 😀.</div>`;
+}
+// opts: {label, allowNone, hintNone}
+function emojiPickerHTML(opts){
+  return `<div class="field"><label>${opts.label || "Icône"}</label>
+    <div style="display:flex;gap:10px;align-items:center;margin-bottom:8px">
+      <div id="emo-cur" style="width:52px;height:52px;flex:none;border-radius:14px;background:var(--card2);border:1px solid var(--line);display:grid;place-items:center;font-size:28px">${pickEmoji || "–"}</div>
+      <input id="emo-q" type="search" autocomplete="off" autocorrect="off" spellcheck="false" placeholder="Rechercher : maison, chat, voiture…" style="flex:1">
+    </div>
+    <div class="emojis" id="emo-grid">${emojiGridHTML(DEFAULT_EMOJIS)}</div>
+    <p class="hint">${opts.hintNone || "Tape un mot pour chercher, ou un emoji directement avec le clavier 😀 de l'iPhone."}</p></div>`;
+}
+function setPickEmoji(e){
+  pickEmoji = e;
+  const cur = $("#emo-cur"); if(cur) cur.textContent = e || "–";
+  document.querySelectorAll("#emo-grid button").forEach(b => b.classList.toggle("on", b.dataset.e === e));
+}
+document.addEventListener("input", ev => {
+  if(ev.target.id !== "emo-q") return;
+  const v = ev.target.value;
+  if(isEmoji(v)){ const g = firstGrapheme(v); if(g){ setPickEmoji(g); haptic(); } ev.target.value = ""; $("#emo-grid").innerHTML = emojiGridHTML(DEFAULT_EMOJIS); return; }
+  $("#emo-grid").innerHTML = emojiGridHTML(searchEmojis(v));
+});
+
 function catSheet(id){
   const c = id ? S.categories.find(x => x.id === id) : null;
   const used = c ? S.tx.some(t => t.cat === c.id) || S.fixed.some(f => f.cat === c.id) : false;
+  pickEmoji = c ? c.emoji : "✨";
   openSheet(`<h3>${c ? "Modifier la catégorie" : "Nouvelle catégorie"}</h3>
-    <div style="display:grid;grid-template-columns:80px 1fr;gap:10px">
-      <div class="field"><label>Emoji</label><input id="k-emo" value="${c ? c.emoji : "✨"}" style="text-align:center;font-size:22px"></div>
-      <div class="field"><label>Nom</label><input id="k-name" value="${c ? esc(c.name) : ""}" placeholder="ex. Animaux"></div>
-    </div>
+    <div class="field"><label>Nom</label><input id="k-name" value="${c ? esc(c.name) : ""}" placeholder="ex. Animaux"></div>
+    ${emojiPickerHTML({label:"Icône"})}
     <div class="field"><label>Plafond par cycle (0 = aucun)</label><input id="k-lim" inputmode="decimal" class="num" value="${c && c.limit ? String(c.limit).replace(".", ",") : ""}" placeholder="ex. 300"></div>
     <p class="hint">Alerte à 80 % puis à 100 % du plafond.</p>
     <div class="actions">${c && c.id !== "autre" ? `<button class="btn danger" data-a="delcat" data-id="${c.id}">Supprimer</button>` : `<button class="btn ghost" data-a="close">Annuler</button>`}<button class="btn" data-a="save">Valider</button></div>
     ${c && used && c.id !== "autre" ? `<p class="hint">Si tu la supprimes, ses opérations passeront dans « Autre ».</p>` : ""}`,
   () => {
-    const name = $("#k-name").value.trim(), emoji = $("#k-emo").value.trim() || "•", lim = parseAmt($("#k-lim").value);
+    const name = $("#k-name").value.trim(), emoji = pickEmoji || "•", lim = parseAmt($("#k-lim").value);
     if(!name){ toast("Indique un nom"); return; }
     const limit = isFinite(lim) && lim > 0 ? lim : 0;
     if(c) Object.assign(c, {name, emoji, limit});
@@ -1514,8 +1581,6 @@ function catSheet(id){
   });
 }
 
-const FIXED_EMOJIS = ["🏠","💡","💧","🔥","📱","🌐","📺","🎵","🎬","☁️","🚗","⛽","🛡️","🏥","💊","🏋️","🐶","🐱","👶","🎓","💳","🏦","🧾","🅿️","🚌","🎮","📰","🍔","✂️","❤️"];
-let pickEmoji = null;
 function fixedSheet(id){
   const f = id ? S.fixed.find(x => x.id === id) : null;
   pickCat = f ? f.cat : (S.categories[0] && S.categories[0].id);
@@ -1531,9 +1596,7 @@ function fixedSheet(id){
       </div>
       <p class="hint">Si c'est toujours le même jour, mets le même chiffre deux fois. L'app la déduit dès le premier jour de la fourchette, par prudence.</p>
     </div>
-    <div class="field"><label>Icône</label><div class="emojis">${FIXED_EMOJIS.map(e => `<button type="button" class="${e === pickEmoji ? "on" : ""}" data-a="pickemoji" data-e="${e}">${e}</button>`).join("")}</div>
-      <input id="x-emo" maxlength="4" placeholder="ou tape n'importe quel emoji" value="${pickEmoji && !FIXED_EMOJIS.includes(pickEmoji) ? pickEmoji : ""}" style="margin-top:8px;text-align:center">
-      <p class="hint">Sans choix, c'est l'icône de la catégorie qui s'affiche.</p></div>
+    ${emojiPickerHTML({label:"Icône", hintNone:"Tape un mot pour chercher, ou un emoji avec le clavier 😀. Sans choix, c'est l'icône de la catégorie qui s'affiche."})}
     <div class="field"><label>Catégorie</label>${catChips(pickCat)}</div>
     ${f ? `<label class="check"><input type="checkbox" id="x-act" ${f.active !== false ? "checked" : ""}><span class="grow">Active (déduite chaque mois)</span></label>` : (S.onboarded ? `<p class="hint">Elle sera déduite à partir de sa prochaine date de prélèvement. Si elle est déjà passée ce mois-ci, ajoute-la aussi comme dépense.</p>` : "")}
     <div class="actions">${f ? `<button class="btn danger" data-a="delfixed" data-id="${f.id}">Supprimer</button>` : `<button class="btn ghost" data-a="close">Annuler</button>`}<button class="btn" data-a="save">Valider</button></div>`,
@@ -1545,8 +1608,7 @@ function fixedSheet(id){
     if(!(d2 >= 1 && d2 <= 31)) d2 = d1;
     if(d2 < d1) [d1, d2] = [d2, d1];
     const o = f || {id:uid(), since: S.onboarded ? today() : null};
-    const typed = $("#x-emo").value.trim();
-    Object.assign(o, {name, amount:amt, cat:pickCat, emoji: typed || pickEmoji || null, dayFrom:d1, dayTo:d2, active: f ? $("#x-act").checked : true});
+    Object.assign(o, {name, amount:amt, cat:pickCat, emoji: pickEmoji || null, dayFrom:d1, dayTo:d2, active: f ? $("#x-act").checked : true});
     if(!f) S.fixed.push(o);
     if(S.onboarded && ensureFixed()) {}
     haptic(); save(); closeSheet(); render(); toast("Enregistré ✓");
@@ -1809,7 +1871,7 @@ document.addEventListener("click", e => {
     case "ttype": txSheet.st.type = el.dataset.v; txSheet.draw(); break;
     case "tdir": txSheet.st.dir = el.dataset.v; txSheet.draw(); break;
     case "ptype": planSheet.st.type = el.dataset.v; planSheet.draw(); break;
-    case "pickemoji": pickEmoji = el.dataset.e; haptic(); document.querySelectorAll("#sheet .emojis button").forEach(b => b.classList.toggle("on", b.dataset.e === pickEmoji)); const xe = $("#x-emo"); if(xe) xe.value = ""; break;
+    case "pickemoji": setPickEmoji(el.dataset.e); haptic(); break;
     case "salbase": salBaseSheet(); break;
     case "resetdata": resetSheet(); break;
     case "pickcat": pickCat = id; haptic(); document.querySelectorAll("#sheet .chip").forEach(c => c.classList.toggle("on", c.dataset.id === id)); break;
